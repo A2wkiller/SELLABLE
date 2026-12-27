@@ -1012,6 +1012,11 @@ def test_cli_orders_get(setup):
     assert json.loads(missing.stdout) == {"error": "unknown order missing"}
     assert cli(home, "orders", "--mission", mid, "get", oid).returncode == 2
 
+    for empty in ("", "   "):
+        blank = cli(home, "orders", "get", empty)
+        assert blank.returncode == 1
+        assert json.loads(blank.stdout) == {"error": "order id is required"}
+
 
 def test_cli_orders_by_mission_matches_tool(tmp_path):
     orders = {"a": {"mission_id": "m_a", "created_at": 3},
