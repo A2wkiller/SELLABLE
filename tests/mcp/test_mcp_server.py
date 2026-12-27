@@ -910,6 +910,26 @@ def test_cli_config_client(tmp_path):
     assert cli(tmp_path, "config", "--client", "emacs").returncode == 2
 
 
+@pytest.mark.parametrize("client", ["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose"])
+@pytest.mark.parametrize("spelling", [str.lower, str.upper, str.title])
+def test_cli_config_client_accepts_any_letter_case(tmp_path, client, spelling):
+    want = cli(tmp_path, "config", "--client", client)
+    assert want.returncode == 0, want.stderr
+    for given in (spelling(client), f"  {spelling(client)}  "):
+        got = cli(tmp_path, "config", "--client", given)
+        assert got.returncode == 0, got.stderr
+        assert got.stdout == want.stdout
+        assert got.stderr == want.stderr
+
+
+def test_cli_config_client_still_refuses_an_unknown_name(tmp_path):
+    result = cli(tmp_path, "config", "--client", "Emacs")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "invalid choice" in result.stderr
+    assert "cursor" in result.stderr
+
+
 @pytest.mark.parametrize("home_name", ["with spaces", "owner's missions", "dollar $HOME"])
 def test_cli_config_vscode_prints_matching_install_command(tmp_path, home_name):
     import shlex
