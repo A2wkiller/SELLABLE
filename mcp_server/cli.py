@@ -377,6 +377,9 @@ def _local(ap: argparse.ArgumentParser, a: argparse.Namespace) -> int:
         from mcp_server.server import tool_list_missions
         _print(tool_list_missions())
     elif a.cmd == "mission" and a.action == "revoke":
+        if not a.mission_id.strip():
+            print("mission id is required", file=sys.stderr)
+            return 1
         ms = store.missions()
         if a.mission_id not in ms:
             print(f"unknown mission {a.mission_id}", file=sys.stderr)
@@ -390,6 +393,9 @@ def _local(ap: argparse.ArgumentParser, a: argparse.Namespace) -> int:
         store.append_audit({"type": "MISSION_REVOKED", "mission_id": a.mission_id, "by": "user-cli"})
         print(f"revoked {a.mission_id}")
     elif a.cmd == "mission" and a.action == "inspect":
+        if not a.mission_id.strip():
+            print("mission id is required", file=sys.stderr)
+            return 1
         res = _inspect(a.mission_id)
         if res is None:
             print(f"unknown mission {a.mission_id}", file=sys.stderr)
