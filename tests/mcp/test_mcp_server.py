@@ -483,6 +483,15 @@ def test_cli_unknown_mission_reports_to_stderr(tmp_path, action):
     assert result.stderr.strip() == "unknown mission m_fake"
 
 
+@pytest.mark.parametrize("action", ["revoke", "inspect"])
+@pytest.mark.parametrize("mission_id", ["", "   "])
+def test_cli_blank_mission_id_says_it_is_required(tmp_path, action, mission_id):
+    result = cli(tmp_path, "mission", action, mission_id)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.strip() == "mission id is required"
+
+
 @pytest.mark.parametrize("command", [["audit", "verify"], ["audit", "log"]])
 def test_cli_audit_folder_reports_path_without_traceback(setup, command):
     c, mid, home = setup
