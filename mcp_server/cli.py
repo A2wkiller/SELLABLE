@@ -63,6 +63,11 @@ def _country_code(value: str) -> str:
     return value.strip().upper()
 
 
+def _client_name(value: str) -> str:
+    """argparse type for --client: the names are shown in lower case, but any case works."""
+    return value.strip().lower()
+
+
 def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False))
 
@@ -203,7 +208,8 @@ def _run(argv: list[str]) -> int:
     al.add_argument("--limit", type=_audit_limit, default=20, help="last N events (default 20, 0 for all)")
     al.add_argument("--mission", help="show only events for this mission ID")
     command(sub, "config", "print a client configuration snippet").add_argument(
-        "--client", choices=["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose"],
+        "--client", type=_client_name,
+        choices=["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose"],
         help="choose the target MCP client")
     command(sub, "demo", "offline run in a throwaway directory: two simulated proposals, "
             "one approved and one rejected, audit verified")
