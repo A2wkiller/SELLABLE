@@ -294,6 +294,9 @@ def _local(ap: argparse.ArgumentParser, a: argparse.Namespace) -> int:
         if a.action == "get":
             if a.mission is not None:
                 ap.error("--mission filters the orders list and cannot be used with get")
+            if not a.order_id.strip():
+                _print({"error": "order id is required"})
+                return 1
             from mcp_server.server import tool_get_order
             res = tool_get_order(a.order_id)
             _print(res)
