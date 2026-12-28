@@ -776,6 +776,22 @@ def test_cli_mission_new_trims_category_names_and_rejects_trimmed_overlap(tmp_pa
     assert "books is both allowed and forbidden" in overlap.stderr
 
 
+def test_cli_mission_ids_ignore_surrounding_spaces(setup):
+    c, mid, home = setup
+    padded = f"  {mid} \t"
+    shown = json.loads(cli(home, "mission", "inspect", padded).stdout)
+    assert shown["mission_id"] == mid and shown["status"] == "ACTIVE"
+    assert shown == json.loads(cli(home, "mission", "inspect", mid).stdout)
+    revoked = cli(home, "mission", "revoke", padded)
+    assert revoked.returncode == 0, revoked.stderr
+    assert revoked.stdout.strip() == f"revoked {mid}"
+    assert json.loads(cli(home, "mission", "inspect", padded).stdout)["status"] == "REVOKED"
+    unknown = cli(home, "mission", "inspect", "  m_fake  ")
+    assert unknown.returncode == 1 and "unknown mission m_fake" in unknown.stderr
+    assert "  m_fake" not in unknown.stderr
+    assert unknown.stdout == ""
+
+
 def test_cli_mission_inspect(setup):
     c, mid, home = setup
     sku = cheapest(c, "books")
@@ -796,6 +812,19 @@ def test_cli_mission_inspect(setup):
     unknown = cli(home, "mission", "inspect", "m_fake")
     assert unknown.returncode == 1 and "unknown mission" in unknown.stderr
     assert unknown.stdout == ""
+
+
+def test_cli_mission_blank_id_is_required(setup):
+    c, mid, home = setup
+    for action in ("inspect", "revoke"):
+        for blank in ("", "   "):
+            r = cli(home, "mission", action, blank)
+            assert r.returncode == 2, (action, blank, r.stderr)
+            assert "mission id is required" in r.stderr
+            assert "unknown mission" not in r.stderr
+            assert r.stdout == ""
+    # Blank ids must not change state: the real mission is still active.
+    assert json.loads(cli(home, "mission", "inspect", mid).stdout)["status"] == "ACTIVE"
 
 
 def test_cli_audit_log(setup):
@@ -910,7 +939,7 @@ def test_cli_config_client(tmp_path):
     assert cli(tmp_path, "config", "--client", "emacs").returncode == 2
 
 
-@pytest.mark.parametrize("client", ["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose"])
+@pytest.mark.parametrize("client", ["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose", "zed", "cline"])
 @pytest.mark.parametrize("spelling", [str.lower, str.upper, str.title])
 def test_cli_config_client_accepts_any_letter_case(tmp_path, client, spelling):
     want = cli(tmp_path, "config", "--client", client)
@@ -928,6 +957,25 @@ def test_cli_config_client_still_refuses_an_unknown_name(tmp_path):
     assert result.stdout == ""
     assert "invalid choice" in result.stderr
     assert "cursor" in result.stderr
+
+
+@pytest.mark.parametrize(("client", "key"), [("zed", "context_servers"), ("cline", "mcpServers")])
+def test_cli_config_zed_and_cline(tmp_path, client, key):
+    server = json.loads(cli(tmp_path, "config").stdout)["mcpServers"]["sellable"]
+    result = cli(tmp_path, "config", "--client", client)
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {key: {"sellable": server}}
+
+
+def test_cline_installed_command_omits_empty_args(tmp_path, monkeypatch):
+    from mcp_server.cli import _client_config
+
+    entry = tmp_path / "sellable-mcp.exe"
+    entry.touch()
+    monkeypatch.setattr(sys, "argv", [str(entry)])
+    monkeypatch.delenv("SELLABLE_HOME", raising=False)
+    assert _client_config("cline") == {"mcpServers": {"sellable": {"command": str(entry)}}}
+    assert _client_config("zed") == {"context_servers": {"sellable": {"command": str(entry), "args": []}}}
 
 
 @pytest.mark.parametrize("home_name", ["with spaces", "owner's missions", "dollar $HOME"])

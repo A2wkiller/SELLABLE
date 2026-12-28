@@ -13,7 +13,7 @@
     sellable-mcp orders get <order_id>
     sellable-mcp audit verify
     sellable-mcp audit log [--limit 20] [--mission <id>]
-    sellable-mcp config [--client claude|cursor|vscode|windsurf|gemini|codex|goose]   # MCP client config snippet
+    sellable-mcp config [--client claude|cursor|vscode|windsurf|gemini|codex|goose|zed|cline]   # MCP client config snippet
     sellable-mcp demo            # offline run: one proposal approved, one rejected, audit verified
     sellable-mcp --version       # prints the installed version
 """
@@ -125,6 +125,10 @@ def _client_config(client: str | None) -> dict:
         server["env"] = {"SELLABLE_HOME": str(Path(home).expanduser().absolute())}
     if client == "vscode":  # VS Code's .vscode/mcp.json uses "servers" and an explicit type
         return {"servers": {"sellable": {"type": "stdio", **server}}}
+    if client == "zed":
+        return {"context_servers": {"sellable": server}}
+    if client == "cline" and not server["args"]:
+        del server["args"]
     return {"mcpServers": {"sellable": server}}
 
 
@@ -209,7 +213,7 @@ def _run(argv: list[str]) -> int:
     al.add_argument("--mission", help="show only events for this mission ID")
     command(sub, "config", "print a client configuration snippet").add_argument(
         "--client", type=_client_name,
-        choices=["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose"],
+        choices=["claude", "cursor", "vscode", "windsurf", "gemini", "codex", "goose", "zed", "cline"],
         help="choose the target MCP client")
     command(sub, "demo", "offline run in a throwaway directory: two simulated proposals, "
             "one approved and one rejected, audit verified")
@@ -382,23 +386,28 @@ def _local(ap: argparse.ArgumentParser, a: argparse.Namespace) -> int:
     elif a.cmd == "mission" and a.action == "list":
         from mcp_server.server import tool_list_missions
         _print(tool_list_missions())
+    elif a.cmd == "mission" and a.action in ("revoke", "inspect") and not a.mission_id.strip():
+        print("mission id is required", file=sys.stderr)
+        return 2
     elif a.cmd == "mission" and a.action == "revoke":
+        mid = a.mission_id.strip()
         ms = store.missions()
-        if a.mission_id not in ms:
-            print(f"unknown mission {a.mission_id}", file=sys.stderr)
+        if mid not in ms:
+            print(f"unknown mission {mid}", file=sys.stderr)
             return 1
         store.audit_entries()
-        if ms[a.mission_id].get("revoked"):
-            print(f"already revoked {a.mission_id}")
+        if ms[mid].get("revoked"):
+            print(f"already revoked {mid}")
             return 0
-        ms[a.mission_id]["revoked"] = True
+        ms[mid]["revoked"] = True
         store.save_missions(ms)
-        store.append_audit({"type": "MISSION_REVOKED", "mission_id": a.mission_id, "by": "user-cli"})
-        print(f"revoked {a.mission_id}")
+        store.append_audit({"type": "MISSION_REVOKED", "mission_id": mid, "by": "user-cli"})
+        print(f"revoked {mid}")
     elif a.cmd == "mission" and a.action == "inspect":
-        res = _inspect(a.mission_id)
+        mid = a.mission_id.strip()
+        res = _inspect(mid)
         if res is None:
-            print(f"unknown mission {a.mission_id}", file=sys.stderr)
+            print(f"unknown mission {mid}", file=sys.stderr)
             return 1
         _print(res)
     elif a.cmd == "catalog" and a.action == "categories":
