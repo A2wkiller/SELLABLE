@@ -8,9 +8,6 @@ on PyPI as `sellable-mcp`.
 
 ## [Unreleased]
 
-### Changed
-- CI runs once per commit: only `main` runs on push, so a branch with a pull request no longer runs every job twice, and a new commit on a pull request cancels the older run of that pull request (#406).
-
 ### Added
 - `examples/anthropic_tools_agent.py`: SELLABLE's MCP tools in a manual tool-use loop on the
   Anthropic Messages API, with scripted tests that need no API key. The SDK is optional.
@@ -34,6 +31,7 @@ on PyPI as `sellable-mcp`.
 - The server reads its version from the package, so the HTTP header and the setup page no longer show an old one. The documented install commands are up to date, and a test checks them (#113, by [Meenu55](https://github.com/Meenu55)).
 - The merchant review page names the order on each Approve and Deny button for screen readers, moves keyboard focus to the result and has clearer input borders (#126, by [Meenu55](https://github.com/Meenu55)).
 - Both Docker images run as a non-root user and have a health check. On Linux, a data folder that an older container created as root may need a new owner (#118, by [Meenu55](https://github.com/Meenu55)).
+- CI runs once per commit: only `main` runs on push, so a branch with a pull request no longer runs every job twice, and a new commit on a pull request cancels the older run of that pull request (#413, by [A2wkiller](https://github.com/A2wkiller)).
 
 ### Fixed
 - Chaos drills use Razorpay test mode only when real test keys are set (`razorpay_credentials_present()`), so the test suite's placeholder keys no longer send requests to api.razorpay.com. The chaos tests now fail if a drill looks up or connects to any host off this machine.
