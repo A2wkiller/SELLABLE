@@ -1674,3 +1674,50 @@ def test_a_blank_id_is_still_refused(tmp_path, blank):
     assert json.loads(cli(tmp_path, "orders", "get", blank).stdout) == {"error": "order id is required"}
     assert cli(tmp_path, "orders", "--mission", blank).returncode == 2
     assert cli(tmp_path, "audit", "log", "--mission", blank).returncode == 2
+
+
+# A copied id brings whatever space the source used: a web page hands over a
+# non-breaking space, a document often a figure space. `str.strip()` removes
+# every character Python calls whitespace, and these tests pin that for the
+# three commands whose ids it now trims.
+INVISIBLE_SPACES = ["\u00a0", "\u2007", "\u202f"]
+
+
+@pytest.mark.parametrize("space", INVISIBLE_SPACES)
+def test_orders_get_ignores_invisible_spaces_around_the_id(setup, space):
+    c, mid, home = setup
+    proposal = c.tool("propose_purchase", mission_id=mid, items=[{"sku": cheapest(c, "books"), "qty": 1}])
+    order = c.tool("place_order", approval_id=proposal["approval_id"])
+    oid = order["order_id"]
+
+    exact = cli(home, "orders", "get", oid)
+    assert exact.returncode == 0, exact.stderr
+    padded = cli(home, "orders", "get", f"{space}{oid}{space}")
+    assert padded.returncode == 0, padded.stderr
+    assert padded.stdout == exact.stdout
+
+
+@pytest.mark.parametrize("space", INVISIBLE_SPACES)
+def test_the_mission_filters_ignore_invisible_spaces_around_the_id(setup, space):
+    c, mid, home = setup
+    proposal = c.tool("propose_purchase", mission_id=mid, items=[{"sku": cheapest(c, "books"), "qty": 1}])
+    c.tool("place_order", approval_id=proposal["approval_id"])
+
+    for args in (("orders", "--mission"), ("audit", "log", "--mission")):
+        exact = cli(home, *args, mid)
+        assert exact.returncode == 0, exact.stderr
+        assert exact.stdout.strip()
+        padded = cli(home, *args, f"{space}{mid}{space}")
+        assert padded.returncode == 0, padded.stderr
+        assert padded.stdout == exact.stdout
+
+
+def test_a_zero_width_space_is_not_whitespace_and_is_not_trimmed(setup):
+    """A zero-width space is not whitespace, so it stays part of the id: that is the rule, not a bug."""
+    c, mid, home = setup
+    proposal = c.tool("propose_purchase", mission_id=mid, items=[{"sku": cheapest(c, "books"), "qty": 1}])
+    order = c.tool("place_order", approval_id=proposal["approval_id"])
+
+    result = cli(home, "orders", "get", f"\u200b{order['order_id']}\u200b")
+    assert result.returncode == 1
+    assert json.loads(result.stdout) == {"error": f"unknown order \u200b{order['order_id']}\u200b"}
