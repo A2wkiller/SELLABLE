@@ -8,6 +8,9 @@ on PyPI as `sellable-mcp`.
 
 ## [Unreleased]
 
+### Changed
+- CI runs once per commit: only `main` runs on push, so a branch with a pull request no longer runs every job twice, and a new commit on a pull request cancels the older run of that pull request (#406).
+
 ### Added
 - `examples/anthropic_tools_agent.py`: SELLABLE's MCP tools in a manual tool-use loop on the
   Anthropic Messages API, with scripted tests that need no API key. The SDK is optional.
