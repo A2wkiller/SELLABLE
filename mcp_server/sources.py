@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -56,7 +56,7 @@ def add(products, sku, name, category, price, stock, label=None, secrets=()):
         amount = Decimal(str(price)) * 100
         if not amount.is_finite() or not 0 < amount < 10**12 or amount != int(amount):
             raise ValueError(f"{label}: expected positive INR with at most two decimals")
-    except InvalidOperation:
+    except DecimalException:
         raise ValueError(f"{label}: invalid price") from None
     products[sku] = dict(name=name.strip(), category=category.strip(), stock=stock,
                          price_paise=int(amount), floor_paise=int(amount), ceiling_paise=int(amount))
