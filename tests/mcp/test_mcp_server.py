@@ -1623,3 +1623,54 @@ def test_doctor_multiple_simultaneous_failures_reported(tmp_path):
     assert "[FAIL] Active missions: store damaged or unreadable" in r.stdout
     assert "[FAIL] Audit verification failed" in r.stdout
     assert "Overall status: UNHEALTHY" in r.stdout
+
+
+@pytest.mark.parametrize("pad", [" {} ", "\t{}\t", "\n{}\n"])
+def test_orders_get_ignores_spaces_around_the_id(setup, pad):
+    c, mid, home = setup
+    proposal = c.tool("propose_purchase", mission_id=mid, items=[{"sku": cheapest(c, "books"), "qty": 1}])
+    order = c.tool("place_order", approval_id=proposal["approval_id"])
+    oid = order["order_id"]
+
+    exact = cli(home, "orders", "get", oid)
+    assert exact.returncode == 0, exact.stderr
+    padded = cli(home, "orders", "get", pad.format(oid))
+    assert padded.returncode == 0, padded.stderr
+    assert padded.stdout == exact.stdout
+
+    missing = cli(home, "orders", "get", pad.format("missing"))
+    assert missing.returncode == 1
+    assert json.loads(missing.stdout) == {"error": "unknown order missing"}
+
+
+def test_the_mission_filters_ignore_spaces_around_the_id(setup):
+    c, mid, home = setup
+    proposal = c.tool("propose_purchase", mission_id=mid, items=[{"sku": cheapest(c, "books"), "qty": 1}])
+    order = c.tool("place_order", approval_id=proposal["approval_id"])
+
+    exact = cli(home, "orders", "--mission", mid)
+    assert exact.returncode == 0, exact.stderr
+    assert json.loads(exact.stdout)
+    for padded in (f" {mid} ", f"\t{mid}\n"):
+        got = cli(home, "orders", "--mission", padded)
+        assert got.returncode == 0, got.stderr
+        assert got.stdout == exact.stdout
+
+    exact_log = cli(home, "audit", "log", "--mission", mid)
+    assert exact_log.returncode == 0, exact_log.stderr
+    for padded in (f" {mid} ", f"\t{mid}\n"):
+        got = cli(home, "audit", "log", "--mission", padded)
+        assert got.returncode == 0, got.stderr
+        assert got.stdout == exact_log.stdout
+
+    unknown = cli(home, "audit", "log", "--mission", " m_missing ")
+    assert unknown.returncode == 1
+    assert unknown.stderr.strip() == "unknown mission m_missing"
+    assert order["order_id"] in exact_log.stdout
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_a_blank_id_is_still_refused(tmp_path, blank):
+    assert json.loads(cli(tmp_path, "orders", "get", blank).stdout) == {"error": "order id is required"}
+    assert cli(tmp_path, "orders", "--mission", blank).returncode == 2
+    assert cli(tmp_path, "audit", "log", "--mission", blank).returncode == 2
