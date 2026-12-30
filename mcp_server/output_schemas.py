@@ -35,7 +35,7 @@ _PRODUCT = _object(
 
 _MISSION = _object(
     {"mission_id": _STRING, "intent": _STRING,
-     "status": {"enum": ["active", "expired", "revoked"]},
+     "status": {"enum": ["active", "exhausted", "expired", "revoked"]},
      "budget": _STRING, "spent": _STRING, "pending": _STRING, "remaining": _STRING,
      "remaining_paise": _INTEGER, "allowed_categories": _array(_STRING),
      "forbidden_categories": _array(_STRING), "expires_in_minutes": _INTEGER},
