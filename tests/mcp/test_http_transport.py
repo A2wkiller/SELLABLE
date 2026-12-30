@@ -149,6 +149,67 @@ def test_http11_reuses_connection_across_requests(sandbox):
         conn.close()
 
 
+def test_repeated_refusals_with_a_body_reach_the_client(tmp_path):
+    server = Server(tmp_path, env={"SELLABLE_MCP_TOKEN": "s3cret"})
+    try:
+        for _ in range(40):
+            status, headers, body = server.post({"private": "discard-me"})
+            assert status == 401
+            assert headers["Connection"] == "close"
+            assert headers["WWW-Authenticate"] == "Bearer"
+            assert json.loads(body) == {"error": "missing or wrong bearer token"}
+    finally:
+        server.close()
+
+
+def test_refusal_does_not_wait_for_a_missing_body(sandbox):
+    conn = http.client.HTTPConnection("127.0.0.1", sandbox.port, timeout=3)
+    try:
+        conn.request("POST", "/missing", headers={"Content-Length": "1000000000"})
+        response = conn.getresponse()
+        assert response.status == 404
+        assert response.getheader("Connection") == "close"
+        assert json.loads(response.read()) == {"error": "not found"}
+    finally:
+        conn.close()
+
+
+def test_discard_stops_at_content_length_or_byte_limit():
+    from io import BytesIO
+
+    from mcp_server._http import DISCARD_LIMIT, discard_body
+
+    handler = Mock()
+    handler.headers = http.client.HTTPMessage()
+    handler.headers["Content-Length"] = "3"
+    handler.rfile = BytesIO(b"abcNEXT")
+    discard_body(handler)
+    assert handler.rfile.read() == b"NEXT"
+
+    handler.headers.replace_header("Content-Length", str(10**12))
+    handler.rfile = BytesIO(b"x" * (DISCARD_LIMIT + 1))
+    discard_body(handler)
+    assert handler.rfile.tell() == DISCARD_LIMIT
+
+
+def test_discard_deadline_is_shared_across_reads(monkeypatch):
+    from mcp_server import _http
+
+    handler = Mock()
+    handler.headers = http.client.HTTPMessage()
+    handler.headers["Content-Length"] = "100"
+    handler.connection.gettimeout.return_value = None
+    handler.rfile.read1.return_value = b"x"
+    # The sender keeps making progress, but the total time budget expires.
+    clock = iter([0, 0, _http.DISCARD_TIMEOUT / 2, _http.DISCARD_TIMEOUT])
+    monkeypatch.setattr(_http, "monotonic", lambda: next(clock))
+    _http.discard_body(handler)
+    assert handler.rfile.read1.call_count == 2
+    assert [c.args[0] for c in handler.connection.settimeout.call_args_list] == [
+        _http.DISCARD_TIMEOUT, _http.DISCARD_TIMEOUT / 2, None,
+    ]
+
+
 def test_early_return_closes_connection_with_unread_body(sandbox):
     conn = http.client.HTTPConnection("127.0.0.1", sandbox.port, timeout=5)
     try:
@@ -802,3 +863,187 @@ def test_staged_vercel_handler_resolves_route_before_method_gate(tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=10)
+
+
+# Issue #455 regression tests: sandbox category and forbid normalization.
+@pytest.mark.parametrize("category", ["stationery", "Stationery", "STATIONERY",
+                                     "%20stationery%20", "%20Stationery%20"])
+def test_sandbox_normalizes_category_case_and_spaces(sandbox, category):
+    sid = _init(sandbox, f"/mcp?category={category}")
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["stationery"]
+    assert mission["forbidden_categories"] == ["electronics"]
+
+
+def test_sandbox_normalizes_repeated_categories(sandbox):
+    sid = _init(sandbox, "/mcp?category=books&category=Stationery")
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["books", "stationery"]
+    assert mission["forbidden_categories"] == ["electronics"]
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("/mcp?category=books&category=unknown", ["books"]),
+    ("/mcp?category=unknown", ["books"]),
+])
+def test_sandbox_ignores_unknown_categories(sandbox, path, expected):
+    sid = _init(sandbox, path)
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == expected
+    assert mission["forbidden_categories"] == ["electronics"]
+
+
+@pytest.mark.parametrize("forbid", ["stationery", "Stationery", "STATIONERY",
+                                   "%20stationery%20", "%20Stationery%20"])
+def test_sandbox_normalizes_forbid_case_and_spaces(sandbox, forbid):
+    sid = _init(sandbox, f"/mcp?category=books&forbid={forbid}")
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["books"]
+    assert mission["forbidden_categories"] == ["stationery"]
+
+
+@pytest.mark.parametrize("path", [
+    "/mcp?category=books&forbid=unknown",
+    "/mcp?category=books&forbid=unknown&forbid=invalid",
+    "/mcp?category=books&forbid=%20%20",
+    "/mcp?category=books&forbid=",
+])
+def test_sandbox_forbid_unknown_restores_default_electronics(sandbox, path):
+    sid = _init(sandbox, path)
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["books"]
+    assert mission["forbidden_categories"] == ["electronics"]
+
+
+@pytest.mark.parametrize("path", [
+    "/mcp?category=books&forbid=stationery&forbid=unknown",
+    "/mcp?category=books&forbid=Stationery&forbid=unknown",
+])
+def test_sandbox_forbid_mixed_keeps_recognized_entries(sandbox, path):
+    sid = _init(sandbox, path)
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["books"]
+    assert mission["forbidden_categories"] == ["stationery"]
+
+
+def test_sandbox_restored_forbidden_category_rejects_proposal(sandbox):
+    sid = _init(sandbox, "/mcp?category=electronics&forbid=unknown&budget=100000")
+    mission = sandbox.tool(sid, "list_missions")["missions"][0]
+    assert mission["allowed_categories"] == ["electronics"]
+    assert mission["forbidden_categories"] == ["electronics"]
+    sku = sandbox.tool(sid, "search_catalog", category="electronics", max_results=1)["results"][0]["sku"]
+    result = sandbox.tool(sid, "propose_purchase", mission_id=mission["mission_id"],
+                         items=[{"sku": sku, "qty": 1}])
+    assert result["decision"] == "REJECT"
+    assert result["rule_id"] == "R2_FORBIDDEN"
+
+
+@pytest.mark.parametrize("version", ["2025-06-18", "2025-03-26", "2024-11-05"])
+def test_protocol_version_header_accepts_negotiated_version(sandbox, version):
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": version, "capabilities": {},
+                       "clientInfo": {"name": "pytest", "version": "1"}}}
+    status, headers, body = sandbox.post(init)
+    assert status == 200 and body["result"]["protocolVersion"] == version
+    sid = headers["Mcp-Session-Id"]
+
+    st, _, _ = sandbox.post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid,
+                            headers={"MCP-Protocol-Version": version})
+    assert st == 202
+    st, _, reply = sandbox.post({"jsonrpc": "2.0", "id": 2, "method": "ping"}, sid,
+                                headers={"mcp-protocol-version": version})
+    assert st == 200 and reply["result"] == {}
+    del_status, _, _ = _method_response(sandbox.port, "DELETE", "/mcp",
+                                        {"Mcp-Session-Id": sid, "MCP-Protocol-Version": version})
+    assert del_status == 204
+
+
+@pytest.mark.parametrize("bad_version", ["1999-01-01", "", "   ", "2025-06-18 extra"])
+def test_unsupported_protocol_version_header_returns_400(sandbox, bad_version):
+    sid = _init(sandbox)
+    status, headers, body = sandbox.post({"jsonrpc": "2.0", "id": 2, "method": "ping"}, sid,
+                                         headers={"MCP-Protocol-Version": bad_version})
+    assert status == 400
+    assert headers["Content-Type"] == "application/json"
+    assert "MCP-Protocol-Version" in json.loads(body)["error"]
+
+    # Bad header on DELETE must not destroy the active session.
+    del_status, _, del_body = _method_response(
+        sandbox.port, "DELETE", "/mcp",
+        {"Mcp-Session-Id": sid, "MCP-Protocol-Version": bad_version})
+    assert del_status == 400 and "MCP-Protocol-Version" in json.loads(del_body)["error"]
+
+    # Session is still alive when using a missing header (treated as 2025-03-26).
+    st, _, reply = sandbox.post({"jsonrpc": "2.0", "id": 3, "method": "ping"}, sid)
+    assert st == 200 and reply["result"] == {}
+
+
+def test_unsupported_protocol_version_on_initialize_does_not_create_session(sandbox):
+    with urllib.request.urlopen(sandbox.base + "/stats", timeout=5) as resp:
+        active_before = json.loads(resp.read())["active_sessions"]
+    status, headers, body = sandbox.post(INIT, headers={"MCP-Protocol-Version": "1999-01-01"})
+    assert status == 400
+    assert "Mcp-Session-Id" not in headers
+    assert "MCP-Protocol-Version" in json.loads(body)["error"]
+    with urllib.request.urlopen(sandbox.base + "/stats", timeout=5) as resp:
+        assert json.loads(resp.read())["active_sessions"] == active_before
+
+
+@pytest.mark.parametrize("wrong_version", ["2025-03-26", "2024-11-05"])
+def test_mismatched_protocol_version_header_returns_400(sandbox, wrong_version):
+    sid = _init(sandbox)  # negotiates 2025-06-18
+    status, _, body = sandbox.post({"jsonrpc": "2.0", "id": 2, "method": "ping"}, sid,
+                                   headers={"MCP-Protocol-Version": wrong_version})
+    assert status == 400
+    assert "does not match session version" in json.loads(body)["error"]
+
+    del_status, _, del_body = _method_response(
+        sandbox.port, "DELETE", "/mcp",
+        {"Mcp-Session-Id": sid, "MCP-Protocol-Version": wrong_version})
+    assert del_status == 400 and "does not match session version" in json.loads(del_body)["error"]
+
+    # Session remains valid when called with its negotiated version.
+    st, _, reply = sandbox.post({"jsonrpc": "2.0", "id": 3, "method": "ping"}, sid,
+                                headers={"MCP-Protocol-Version": "2025-06-18"})
+    assert st == 200 and reply["result"] == {}
+
+
+def test_duplicate_protocol_version_header_returns_400(sandbox):
+    sid = _init(sandbox)
+    payload = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode()
+    request = (
+        b"POST /mcp HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Content-Type: application/json\r\n"
+        + f"Mcp-Session-Id: {sid}\r\n".encode()
+        + b"MCP-Protocol-Version: 2025-06-18\r\n"
+        + b"MCP-Protocol-Version: 1999-01-01\r\n"
+        + f"Content-Length: {len(payload)}\r\n".encode()
+        + b"Connection: close\r\n\r\n"
+        + payload
+    )
+    with socket.create_connection(("127.0.0.1", sandbox.port), timeout=5) as conn:
+        conn.sendall(request)
+        response = bytearray()
+        while chunk := conn.recv(4096):
+            response.extend(chunk)
+    head, _, body = bytes(response).partition(b"\r\n\r\n")
+    assert head.split(b" ", 2)[1] == b"400"
+    assert "MCP-Protocol-Version" in json.loads(body)["error"]
+
+
+def test_protocol_version_check_runs_after_origin_and_auth(tmp_path):
+    s = Server(tmp_path, env={"SELLABLE_MCP_TOKEN": "fixture-token",
+                              "SELLABLE_ALLOWED_ORIGINS": "https://allowed.example"})
+    try:
+        st, _, body = s.post(INIT, headers={"Origin": "https://blocked.example",
+                                            "MCP-Protocol-Version": "1999-01-01"})
+        assert st == 403 and json.loads(body) == {"error": "origin not allowed"}
+        st, _, body = s.post(INIT, headers={"Authorization": "Bearer wrong",
+                                            "MCP-Protocol-Version": "1999-01-01"})
+        assert st == 401 and json.loads(body) == {"error": "missing or wrong bearer token"}
+        st, _, body = s.post(INIT, headers={"Authorization": "Bearer fixture-token",
+                                            "MCP-Protocol-Version": "1999-01-01"})
+        assert st == 400 and "MCP-Protocol-Version" in json.loads(body)["error"]
+    finally:
+        s.close()

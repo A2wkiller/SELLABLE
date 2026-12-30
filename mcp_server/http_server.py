@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlparse, urlsplit
 from apps.api.products import CATALOG
 from mcp_server import server as core
 from mcp_server import store
-from mcp_server._http import ThreadingHTTPServer
+from mcp_server._http import ThreadingHTTPServer, discard_body
 
 SESSION_TTL_S = 2 * 3600
 MAX_SESSIONS = 400
@@ -59,8 +59,37 @@ def _sign_demo_mission(home: Path, q: dict[str, list[str]]) -> dict[str, Any]:
             return default
     budget_inr = ints("budget", 2000, 100, 100000)
     hours = ints("hours", 2, 1, 24)
-    allowed = [c for c in q.get("category", ["books", "stationery"]) if c in CATEGORIES] or ["books"]
-    forbid = [c for c in q.get("forbid", ["electronics"]) if c in CATEGORIES and c not in allowed]
+    by_casefold = {name.casefold(): name for name in CATEGORIES}
+    # Normalize allowed categories: trim, case-fold, keep catalog spelling,
+    # drop unknown values, preserving URL order (repeated values retained).
+    allowed: list[str] = []
+    for raw in q.get("category", ["books", "stationery"]):
+        canonical = by_casefold.get(raw.strip().casefold())
+        if canonical is not None:
+            allowed.append(canonical)
+    if not allowed:
+        allowed = ["books"]
+    # Normalize forbidden categories the same way. Distinguish an absent
+    # forbid= parameter from a supplied one: an absent parameter keeps the
+    # historical default list (electronics) with overlap filtering, while a
+    # supplied value that yields no recognized category restores the default
+    # electronics restriction WITHOUT overlap filtering, so an unrecognized
+    # forbid can never relax the mission below the default.
+    supplied_forbid = q.get("forbid")
+    if supplied_forbid is None:
+        recognized_forbid = ["electronics"]
+        forbid = [c for c in recognized_forbid if c not in allowed]
+    else:
+        recognized_forbid = []
+        for raw in supplied_forbid:
+            canonical = by_casefold.get(raw.strip().casefold())
+            if canonical is not None:
+                recognized_forbid.append(canonical)
+        if recognized_forbid:
+            forbid = [c for c in recognized_forbid if c not in allowed]
+        else:
+            # No supplied forbid value was recognized: restore the default restriction.
+            forbid = ["electronics"]
     os.environ["SELLABLE_HOME"] = str(home)
     intent = f"Sandbox: buy {', '.join(allowed)} items within ₹{budget_inr:,}"
     return store.new_mission(intent=intent, budget_paise=budget_inr * 100, allowed=allowed,
@@ -201,6 +230,8 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, body: bytes | str = b"", ctype: str = "application/json",
               headers: dict[str, str] | None = None) -> None:
         data = body.encode("utf-8") if isinstance(body, str) else body
+        if self._body_pending:
+            discard_body(self)
         self.send_response(code)
         if self._body_pending:
             self.send_header("Connection", "close")
@@ -231,6 +262,33 @@ class Handler(BaseHTTPRequestHandler):
         # Bytes, because compare_digest raises on a str with non-ASCII characters.
         return secrets.compare_digest(auth.encode(), f"Bearer {self.token}".encode())
 
+    def _protocol_version(self) -> tuple[str | None, bool]:
+        """Return (version, explicit) for MCP-Protocol-Version, or (None, True) when invalid."""
+        values = self.headers.get_all("MCP-Protocol-Version", [])
+        if not values:
+            return "2025-03-26", False
+        if len(values) > 1:
+            return None, True
+        version = values[0].strip()
+        if version not in core.SUPPORTED_VERSIONS:
+            return None, True
+        return version, True
+
+    def _reject_protocol_version(self, version: str | None, explicit: bool,
+                                 session: dict[str, Any] | None = None) -> bool:
+        """Send 400 and return True if MCP-Protocol-Version is invalid or mismatches the session."""
+        if version is None:
+            supported = ", ".join(core.SUPPORTED_VERSIONS)
+            self._send(400, json.dumps({"error": f"unsupported MCP-Protocol-Version; supported: {supported}"}))
+            return True
+        negotiated = session.get("protocol_version") if session else None
+        if explicit and negotiated and version != negotiated:
+            self._send(400, json.dumps({
+                "error": f"MCP-Protocol-Version {version} does not match session version {negotiated}",
+            }))
+            return True
+        return False
+
     def log_message(self, fmt: str, *args: Any) -> None:  # keep logs short and free of bodies
         if os.environ.get("SELLABLE_MCP_QUIET") != "1":
             super().log_message(fmt, *args)
@@ -260,8 +318,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         if urlparse(self.path).path != "/mcp":
             return self._send(404, json.dumps({"error": "not found"}))
+        proto, explicit = self._protocol_version()
+        if self._reject_protocol_version(proto, explicit):
+            return
         sid = self.headers.get("Mcp-Session-Id", "")
         with _lock:
+            existing = _sessions.get(sid)
+            if existing and self._reject_protocol_version(proto, explicit, existing):
+                return
             s = _sessions.pop(sid, None)
             if s and s.get("home") and self.sandbox:
                 shutil.rmtree(s["home"], ignore_errors=True)
@@ -317,14 +381,17 @@ class Handler(BaseHTTPRequestHandler):
         if _limited(self._ip()):
             return self._send(429, json.dumps({"error": "slow down: too many requests"}),
                               headers={"Retry-After": "30"})
+        proto, explicit = self._protocol_version()
+        if self._reject_protocol_version(proto, explicit):
+            return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            body_length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self._send(400, json.dumps({"error": "bad body size"}))
-        if length <= 0 or length > MAX_BODY:
-            return self._send(413 if length > MAX_BODY else 400, json.dumps({"error": "bad body size"}))
+        if body_length <= 0 or body_length > MAX_BODY:
+            return self._send(413 if body_length > MAX_BODY else 400, json.dumps({"error": "bad body size"}))
         try:
-            payload = json.loads(self._read_body(length))
+            payload = json.loads(self._read_body(body_length))
         except (ValueError, RecursionError):  # bad JSON, bad UTF-8 or a number with too many digits
             return self._send(400, core._error(None, -32700, "parse error"))
 
@@ -351,6 +418,8 @@ class Handler(BaseHTTPRequestHandler):
             elif sid not in _sessions:
                 return self._send(404, json.dumps({"error": "unknown or expired session; initialize again"}))
             sess = _sessions[sid]
+            if not is_init and self._reject_protocol_version(proto, explicit, sess):
+                return
             sess["seen"] = time.time()
             os.environ["SELLABLE_HOME"] = sess["home"]
             replies = []
@@ -358,7 +427,12 @@ class Handler(BaseHTTPRequestHandler):
                 resp = core.handle_message(m)
                 _count(m, resp)
                 if resp is not None:
-                    replies.append(json.loads(resp))
+                    parsed = json.loads(resp)
+                    replies.append(parsed)
+                    if m.get("method") == "initialize" and isinstance(parsed.get("result"), dict):
+                        negotiated = parsed["result"].get("protocolVersion")
+                        if isinstance(negotiated, str):
+                            sess["protocol_version"] = negotiated
 
         if not replies:  # only notifications or responses
             return self._send(202, b"", headers=headers)

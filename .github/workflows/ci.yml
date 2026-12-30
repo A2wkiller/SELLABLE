@@ -47,8 +47,8 @@ jobs:
 
       - name: Install Runtime & Dev Dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r apps/api/requirements.txt -r apps/api/requirements-dev.txt
+          python -m pip install --upgrade --require-hashes --only-binary=:all: -r .github/requirements/ci-pip.txt
+          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci.txt
 
       - name: Install Chromium and system dependencies (Linux)
         if: runner.os == 'Linux'
@@ -143,6 +143,7 @@ jobs:
         run: |
           ruff check .
           mypy --strict apps/api/gateway/
+          mypy --config-file= --ignore-missing-imports mcp_server/
 
       - name: Verify the README against the generated evidence
         run: python scripts/verify_readme.py
@@ -151,7 +152,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          python scripts/final_verify.py --strict > verify-out.txt 2>&1
+          python scripts/final_verify.py --strict --pytest-already-passed > verify-out.txt 2>&1
           status=$?
           cat verify-out.txt
           if [ $status -ne 0 ]; then
